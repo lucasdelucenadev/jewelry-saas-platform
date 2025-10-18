@@ -1,0 +1,347 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ===== SAAS MULTITENANCY =====
+model Tenant {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  plan        Plan     @default(BASIC)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  // Relacionamentos
+  users       User[]
+  products    Product[]
+  customers   Customer[]
+  sales       Sale[]
+  inventory   Inventory[]
+  repairs     Repair[]
+  consignments Consignment[]
+  
+  @@map("tenants")
+}
+
+enum Plan {
+  BASIC       // R$ 49/mês - até 200 produtos
+  PROFESSIONAL // R$ 99/mês - relatórios, reparos
+  PREMIUM     // R$ 149/mês - multiusuário, consignação
+}
+
+// ===== AUTENTICAÇÃO E USUÁRIOS =====
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String
+  password  String
+  role      UserRole @default(SELLER)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  // Multitenancy
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Relacionamentos
+  sales     Sale[]
+  repairs   Repair[]
+  
+  @@map("users")
+}
+
+enum UserRole {
+  ADMIN     // Administrador da joalheria
+  MANAGER   // Gerente
+  SELLER    // Vendedor
+  REPAIR    // Técnico de reparos
+}
+
+// ===== PRODUTOS =====
+model Product {
+  id              String        @id @default(cuid())
+  name            String
+  code            String        // Código único do produto
+  description     String?
+  type            JewelryType
+  material        String        // ouro, prata, etc.
+  karat           Float?        // quilates
+  weight          Float?        // peso em gramas
+  stones          String?       // pedras preciosas
+  certificates    String?       // certificados
+  costPrice       Decimal       @db.Decimal(10, 2)
+  salePrice       Decimal       @db.Decimal(10, 2)
+  images          String[]      // URLs das imagens
+  isActive        Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  
+  // Multitenancy
+  tenantId        String
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Relacionamentos
+  inventory       Inventory[]
+  saleItems       SaleItem[]
+  repairs         Repair[]
+  consignments    Consignment[]
+  
+  @@unique([code, tenantId])
+  @@map("products")
+}
+
+enum JewelryType {
+  RING           // Anel
+  NECKLACE       // Colar
+  EARRING        // Brinco
+  BRACELET       // Pulseira
+  PENDANT        // Pingente
+  CHAIN          // Corrente
+  WATCH          // Relógio
+  OTHER          // Outro
+}
+
+// ===== CONTROLE DE ESTOQUE =====
+model Inventory {
+  id          String        @id @default(cuid())
+  productId   String
+  product     Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity    Int           @default(0)
+  minQuantity Int           @default(1) // Alerta de baixa
+  location    String?       // Localização no estoque
+  batch       String?       // Lote
+  serialNumber String?      // Número de série
+  entryDate   DateTime      @default(now())
+  notes       String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  
+  // Multitenancy
+  tenantId    String
+  tenant      Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Relacionamentos
+  movements   InventoryMovement[]
+  
+  @@map("inventory")
+}
+
+model InventoryMovement {
+  id          String            @id @default(cuid())
+  inventoryId String
+  inventory   Inventory         @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+  type        MovementType
+  quantity    Int
+  reason      String?
+  reference   String?           // Referência externa (venda, compra, etc.)
+  createdAt   DateTime          @default(now())
+  
+  @@map("inventory_movements")
+}
+
+enum MovementType {
+  IN          // Entrada
+  OUT         // Saída
+  ADJUSTMENT  // Ajuste
+  TRANSFER    // Transferência
+}
+
+// ===== CLIENTES =====
+model Customer {
+  id          String   @id @default(cuid())
+  name        String
+  email       String?
+  phone       String?
+  cpf         String?  @unique
+  birthDate   DateTime?
+  address     String?
+  city        String?
+  state       String?
+  zipCode     String?
+  notes       String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  // Multitenancy
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Relacionamentos
+  sales       Sale[]
+  repairs     Repair[]
+  consignments Consignment[]
+  
+  @@map("customers")
+}
+
+// ===== VENDAS =====
+model Sale {
+  id              String      @id @default(cuid())
+  customerId      String?
+  customer        Customer?   @relation(fields: [customerId], references: [id])
+  userId          String      // Vendedor
+  user            User        @relation(fields: [userId], references: [id])
+  totalAmount     Decimal     @db.Decimal(10, 2)
+  discount        Decimal     @default(0) @db.Decimal(10, 2)
+  finalAmount     Decimal     @db.Decimal(10, 2)
+  paymentMethod   PaymentMethod
+  installments    Int         @default(1)
+  status          SaleStatus  @default(COMPLETED)
+  notes           String?
+  saleDate        DateTime    @default(now())
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  
+  // Multitenancy
+  tenantId        String
+  tenant          Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Relacionamentos
+  items           SaleItem[]
+  payments        Payment[]
+  
+  @@map("sales")
+}
+
+model SaleItem {
+  id          String  @id @default(cuid())
+  saleId      String
+  sale        Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product @relation(fields: [productId], references: [id])
+  quantity    Int
+  unitPrice   Decimal @db.Decimal(10, 2)
+  totalPrice  Decimal @db.Decimal(10, 2)
+  
+  @@map("sale_items")
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  saleId      String
+  sale        Sale          @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  amount      Decimal       @db.Decimal(10, 2)
+  method      PaymentMethod
+  status      PaymentStatus @default(PENDING)
+  dueDate     DateTime?
+  paidDate    DateTime?
+  reference   String?       // Referência do pagamento externo
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  
+  @@map("payments")
+}
+
+enum PaymentMethod {
+  CASH        // Dinheiro
+  CREDIT_CARD // Cartão de crédito
+  DEBIT_CARD  // Cartão de débito
+  PIX         // PIX
+  BANK_TRANSFER // Transferência bancária
+  INSTALLMENT // Parcelado
+}
+
+enum SaleStatus {
+  PENDING     // Pendente
+  COMPLETED   // Concluída
+  CANCELLED   // Cancelada
+  REFUNDED    // Reembolsada
+}
+
+enum PaymentStatus {
+  PENDING     // Pendente
+  PAID        // Pago
+  OVERDUE     // Vencido
+  CANCELLED   // Cancelado
+}
+
+// ===== REPAROS E GARANTIAS =====
+model Repair {
+  id          String      @id @default(cuid())
+  customerId  String
+  customer    Customer    @relation(fields: [customerId], references: [id])
+  productId   String?
+  product     Product?    @relation(fields: [productId], references: [id])
+  userId      String      // Técnico responsável
+  user        User        @relation(fields: [userId], references: [id])
+  description String
+  estimate    Decimal?    @db.Decimal(10, 2)
+  finalPrice  Decimal?    @db.Decimal(10, 2)
+  status      RepairStatus @default(PENDING)
+  startDate   DateTime?
+  endDate     DateTime?
+  notes       String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  
+  // Multitenancy
+  tenantId    String
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  @@map("repairs")
+}
+
+enum RepairStatus {
+  PENDING     // Pendente
+  IN_PROGRESS // Em andamento
+  COMPLETED   // Concluído
+  DELIVERED   // Entregue
+  CANCELLED   // Cancelado
+}
+
+// ===== CONSIGNAÇÃO =====
+model Consignment {
+  id          String            @id @default(cuid())
+  customerId  String
+  customer    Customer          @relation(fields: [customerId], references: [id])
+  productId   String
+  product     Product           @relation(fields: [productId], references: [id])
+  commission  Decimal           @db.Decimal(5, 2) // Percentual de comissão
+  status      ConsignmentStatus @default(ACTIVE)
+  startDate   DateTime          @default(now())
+  endDate     DateTime?
+  notes       String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  
+  // Multitenancy
+  tenantId    String
+  tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  @@map("consignments")
+}
+
+enum ConsignmentStatus {
+  ACTIVE      // Ativo
+  SOLD        // Vendido
+  RETURNED    // Retornado
+  CANCELLED   // Cancelado
+}
+
+// ===== AUDITORIA =====
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  tenantId  String
+  action    String
+  entity    String
+  entityId  String?
+  oldData   Json?
+  newData   Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  
+  @@map("audit_logs")
+}
